@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static ru.dmitry.mediaportal.integration.support.JsonComparators.ERROR_COMPARATOR;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -70,6 +71,7 @@ class ContentRoutesTest extends RedisIntegrationTest {
         JSONAssert.assertEquals(ARTICLE, second.body(), JSONCompareMode.STRICT);
 
         assertThat(redisTemplate.keys("*")).containsExactly("content::" + ID);
+        assertThat(redisTemplate.getExpire("content::" + ID, TimeUnit.SECONDS)).isBetween(540L, 600L);
         assertThat(content.allContent()).containsExactly(article);
         assertThat(content.allEpisodes()).isEmpty();
         assertThat(users.findAll()).isEmpty();
@@ -198,6 +200,7 @@ class ContentRoutesTest extends RedisIntegrationTest {
         assertThat(rankingKeys).hasSize(1);
         String rankingKey = rankingKeys.iterator().next();
         assertThat(rankingKey).matches("content:popular:\\d{10}");
+        assertThat(redisTemplate.getExpire(rankingKey, TimeUnit.SECONDS)).isBetween(7140L, 7200L);
         assertThat(redisTemplate.opsForZSet().score(rankingKey, ID.toString())).isEqualTo(2.0);
         assertThat(redisTemplate.opsForZSet().score(rankingKey, OTHER_ID.toString())).isEqualTo(1.0);
         assertThat(redisTemplate.opsForZSet().size(rankingKey)).isEqualTo(2);
