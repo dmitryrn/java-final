@@ -13,7 +13,7 @@
 ## Запуск через Docker Compose
 
 Для запуска приложения, PostgreSQL и Redis необходим Docker с Docker Compose.
-Выполните команду из папки `java_final`:
+Выполните команду из корня репозитория:
 
 ```bash
 docker compose up --build -d
