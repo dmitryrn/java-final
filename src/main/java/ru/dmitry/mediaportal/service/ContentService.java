@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.UUID;
 
 @Service
-@Transactional
 public class ContentService {
 
     private final ContentRepository contentRepository;
@@ -32,6 +31,7 @@ public class ContentService {
         this.analyticsService = analyticsService;
     }
 
+    @Transactional
     public ContentResponse create(CreateContentRequest request) {
         validate(request);
 
@@ -57,6 +57,7 @@ public class ContentService {
     }
 
     @CacheEvict(cacheNames = "content", key = "#id")
+    @Transactional
     public ContentResponse update(UUID id, CreateContentRequest request) {
         validate(request);
 
@@ -67,6 +68,7 @@ public class ContentService {
     }
 
     @CacheEvict(cacheNames = "content", key = "#id")
+    @Transactional
     public void delete(UUID id) {
         if (!contentRepository.existsById(id)) {
             throw new ResourceNotFoundException("Content not found: " + id);
@@ -81,7 +83,6 @@ public class ContentService {
         return new ViewResponse(id, analyticsService.registerView(id));
     }
 
-    @Transactional(readOnly = true)
     public List<PopularContentResponse> popular(int limit) {
         return analyticsService.topContent(limit).entrySet().stream()
                 .map(entry -> {

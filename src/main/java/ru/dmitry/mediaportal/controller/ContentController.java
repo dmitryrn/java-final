@@ -77,6 +77,8 @@ public class ContentController {
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Popularity ranking"),
             @ApiResponse(responseCode = "400", description = "Invalid limit",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "503", description = "Analytics temporarily unavailable",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
     })
     public List<PopularContentResponse> popular(
@@ -139,6 +141,8 @@ public class ContentController {
             @ApiResponse(responseCode = "400", description = "Invalid ID",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class))),
             @ApiResponse(responseCode = "404", description = "Content not found",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "503", description = "Analytics temporarily unavailable",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
     })
     public ViewResponse registerView(@PathVariable UUID id) {

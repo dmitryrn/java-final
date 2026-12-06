@@ -5,6 +5,7 @@ import ru.dmitry.mediaportal.entity.ContentType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -66,6 +67,11 @@ public class GlobalExceptionHandler {
             DataIntegrityViolationException exception,
             HttpServletRequest request) {
         return response(HttpStatus.CONFLICT, "Data violates a database constraint", request);
+    }
+
+    @ExceptionHandler(RedisConnectionFailureException.class)
+    ResponseEntity<ErrorResponse> handleRedisUnavailable(HttpServletRequest request) {
+        return response(HttpStatus.SERVICE_UNAVAILABLE, "Analytics temporarily unavailable", request);
     }
 
     private ResponseEntity<ErrorResponse> response(

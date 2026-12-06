@@ -3,6 +3,8 @@ package ru.dmitry.mediaportal.integration;
 import ru.dmitry.mediaportal.integration.support.ContentFixture;
 import ru.dmitry.mediaportal.integration.support.RedisIntegrationTest;
 import ru.dmitry.mediaportal.service.JwtService;
+import ru.dmitry.mediaportal.service.AnalyticsService;
+import ru.dmitry.mediaportal.service.ContentService;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,6 +13,13 @@ import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.aop.framework.Advised;
+import org.springframework.cache.interceptor.CacheInterceptor;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -21,6 +30,13 @@ import java.util.concurrent.TimeUnit;
 
 import static ru.dmitry.mediaportal.integration.support.JsonComparators.ERROR_COMPARATOR;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.atLeastOnce;
 
 class ContentRoutesTest extends RedisIntegrationTest {
     private static final UUID ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
@@ -44,6 +60,15 @@ class ContentRoutesTest extends RedisIntegrationTest {
 
     @Autowired
     private JwtService jwtService;
+
+    @Autowired
+    private ContentService contentService;
+
+    @MockitoSpyBean
+    private AnalyticsService analyticsService;
+
+    @MockitoSpyBean
+    private LettuceConnectionFactory redisConnectionFactory;
 
     private ContentFixture content;
 
@@ -75,6 +100,27 @@ class ContentRoutesTest extends RedisIntegrationTest {
         assertThat(content.allContent()).containsExactly(article);
         assertThat(content.allEpisodes()).isEmpty();
         assertThat(users.findAll()).isEmpty();
+    }
+
+    @Test
+    void retrievesArticleWhenRedisIsUnavailable() throws Exception {
+        var article = content.seedArticle(ID);
+        failRedisConnections();
+
+        try {
+            var response = get("/api/content/" + ID);
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            JSONAssert.assertEquals(ARTICLE, response.body(), JSONCompareMode.STRICT);
+
+            assertThat(content.allContent()).containsExactly(article);
+            assertThat(content.allEpisodes()).isEmpty();
+            assertThat(users.findAll()).isEmpty();
+
+            verify(redisConnectionFactory, atLeastOnce()).getConnection();
+        } finally {
+            reset(redisConnectionFactory);
+        }
     }
 
     @Test
@@ -142,6 +188,53 @@ class ContentRoutesTest extends RedisIntegrationTest {
     }
 
     @Test
+    void updatesArticleWhenRedisIsUnavailable() throws Exception {
+        var original = content.seedArticle(ID);
+        var editor = users.seed("editor", "password123", "ADMIN");
+        String token = jwtService.createToken("editor", "ADMIN");
+        failRedisConnections();
+
+        try {
+            var response = requestJson("PUT", "/api/content/" + ID, """
+                    {"type":"ARTICLE","title":"Updated","text":"New text","author":"New author",
+                     "publicationDate":"2026-02-01"}
+                    """, token);
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            Instant updatedAt = Instant.parse(new JSONObject(response.body()).getString("updatedAt"));
+            var expected = new JSONObject(ARTICLE);
+            expected.put("title", "Updated");
+            expected.put("text", "New text");
+            expected.put("author", "New author");
+            expected.put("publicationDate", "2026-02-01");
+            expected.put("updatedAt", updatedAt.toString());
+            JSONAssert.assertEquals(expected.toString(), response.body(), JSONCompareMode.STRICT);
+
+            var rows = content.allContent();
+            assertThat(rows).hasSize(1);
+
+            var changed = new LinkedHashMap<>(original);
+            changed.put("title", "Updated");
+            changed.put("text", "New text");
+            changed.put("author", "New author");
+            changed.put("publication_date", java.sql.Date.valueOf("2026-02-01"));
+
+            var storedTime = (java.sql.Timestamp) rows.getFirst().get("updated_at");
+            assertThat(Duration.between(updatedAt, storedTime.toInstant()).abs())
+                    .isLessThanOrEqualTo(Duration.ofNanos(1_000));
+
+            changed.put("updated_at", storedTime);
+            assertThat(rows).containsExactly(changed);
+            assertThat(content.allEpisodes()).isEmpty();
+            assertThat(users.findAll()).containsExactly(editor);
+
+            verify(redisConnectionFactory, atLeastOnce()).getReactiveConnection();
+        } finally {
+            reset(redisConnectionFactory);
+        }
+    }
+
+    @Test
     void deletesPodcastAndItsEpisodes() throws Exception {
         content.seedPodcast(ID);
         content.seedEpisode(ID);
@@ -170,7 +263,48 @@ class ContentRoutesTest extends RedisIntegrationTest {
     }
 
     @Test
+    void deletesArticleWhenRedisIsUnavailable() throws Exception {
+        content.seedArticle(ID);
+        var editor = users.seed("editor", "password123", "ADMIN");
+        String token = jwtService.createToken("editor", "ADMIN");
+        failRedisConnections();
+
+        try {
+            var response = requestJson("DELETE", "/api/content/" + ID, "", token);
+
+            assertThat(response.statusCode()).isEqualTo(204);
+            assertThat(response.body()).isEmpty();
+
+            assertThat(content.allContent()).isEmpty();
+            assertThat(content.allEpisodes()).isEmpty();
+            assertThat(users.findAll()).containsExactly(editor);
+
+            verify(redisConnectionFactory, atLeastOnce()).getReactiveConnection();
+        } finally {
+            reset(redisConnectionFactory);
+        }
+    }
+
+    private void failRedisConnections() {
+        reset(redisConnectionFactory);
+        doThrow(new RedisConnectionFailureException("Redis unavailable"))
+                .when(redisConnectionFactory).getConnection();
+        doThrow(new RedisConnectionFailureException("Redis unavailable"))
+                .when(redisConnectionFactory).getReactiveConnection();
+    }
+
+    @Test
     void countsViewsAndReturnsPopularityRanking() throws Exception {
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return invocation.callRealMethod();
+        }).when(analyticsService).registerView(any());
+
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return invocation.callRealMethod();
+        }).when(analyticsService).topContent(anyInt());
+
         var article = content.seedArticle(ID);
         var video = content.seedVideo(OTHER_ID);
 
@@ -209,6 +343,70 @@ class ContentRoutesTest extends RedisIntegrationTest {
         assertThat(content.allContent()).containsExactlyInAnyOrder(article, video);
         assertThat(content.allEpisodes()).isEmpty();
         assertThat(users.findAll()).isEmpty();
+    }
+
+    @Test
+    void returnsErrorForViewWhenRedisIsUnavailable() throws Exception {
+        var article = content.seedArticle(ID);
+        failRedisConnections();
+
+        try {
+            var response = postJson("/api/content/" + ID + "/views", "");
+
+            assertThat(response.statusCode()).isEqualTo(503);
+            JSONAssert.assertEquals("""
+                    {"timestamp":"dynamic","status":503,"error":"Service Unavailable",
+                     "message":"Analytics temporarily unavailable","path":"/api/content/%s/views"}
+                    """.formatted(ID), response.body(), ERROR_COMPARATOR);
+
+            assertThat(content.allContent()).containsExactly(article);
+            assertThat(content.allEpisodes()).isEmpty();
+            assertThat(users.findAll()).isEmpty();
+            verify(redisConnectionFactory, atLeastOnce()).getConnection();
+        } finally {
+            reset(redisConnectionFactory);
+        }
+    }
+
+    @Test
+    void returnsErrorForPopularityWhenRedisIsUnavailable() throws Exception {
+        var article = content.seedArticle(ID);
+        failRedisConnections();
+
+        try {
+            var response = get("/api/content/popular");
+
+            assertThat(response.statusCode()).isEqualTo(503);
+            JSONAssert.assertEquals("""
+                    {"timestamp":"dynamic","status":503,"error":"Service Unavailable",
+                     "message":"Analytics temporarily unavailable","path":"/api/content/popular"}
+                    """, response.body(), ERROR_COMPARATOR);
+
+            assertThat(content.allContent()).containsExactly(article);
+            assertThat(content.allEpisodes()).isEmpty();
+            assertThat(users.findAll()).isEmpty();
+            verify(redisConnectionFactory, atLeastOnce()).getConnection();
+        } finally {
+            reset(redisConnectionFactory);
+        }
+    }
+
+    @Test
+    void cacheAdviceWrapsTheDatabaseTransaction() {
+        var advisors = ((Advised) contentService).getAdvisors();
+        int cacheIndex = -1;
+        int transactionIndex = -1;
+
+        for (int i = 0; i < advisors.length; i++) {
+            if (advisors[i].getAdvice() instanceof CacheInterceptor) {
+                cacheIndex = i;
+            } else if (advisors[i].getAdvice() instanceof TransactionInterceptor) {
+                transactionIndex = i;
+            }
+        }
+
+        assertThat(cacheIndex).isGreaterThanOrEqualTo(0);
+        assertThat(transactionIndex).isGreaterThan(cacheIndex);
     }
 
     @Test
