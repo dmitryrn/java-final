@@ -1,6 +1,7 @@
 package ru.dmitry.mediaportal.service;
 
 import ru.dmitry.mediaportal.dto.ContentResponse;
+import ru.dmitry.mediaportal.dto.ContentPage;
 import ru.dmitry.mediaportal.dto.CreateContentRequest;
 import ru.dmitry.mediaportal.dto.EpisodeRequest;
 import ru.dmitry.mediaportal.dto.PopularContentResponse;
@@ -15,6 +16,8 @@ import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -41,11 +44,12 @@ public class ContentService {
     }
 
     @Transactional(readOnly = true)
-    public List<ContentResponse> findAll(ContentType type) {
-        List<Content> content = type == null
-                ? contentRepository.findAllByOrderByCreatedAtDesc()
-                : contentRepository.findAllByTypeOrderByCreatedAtDesc(type);
-        return content.stream().map(ContentResponse::from).toList();
+    public ContentPage findAll(ContentType type, int page, int size) {
+        var pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt", "id"));
+        var result = type == null
+                ? contentRepository.findSummaries(pageable)
+                : contentRepository.findSummariesByType(type, pageable);
+        return new ContentPage(result.getContent(), page, size, result.getTotalElements(), result.getTotalPages());
     }
 
     @Cacheable(cacheNames = "content", key = "#id")

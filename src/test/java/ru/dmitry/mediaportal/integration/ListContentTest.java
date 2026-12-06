@@ -8,12 +8,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.json.JSONObject;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.context.TestPropertySource;
+import jakarta.persistence.EntityManagerFactory;
+import org.hibernate.SessionFactory;
 import ru.dmitry.mediaportal.service.ContentService;
 
 import java.util.List;
@@ -25,7 +29,9 @@ import static ru.dmitry.mediaportal.integration.support.JsonComparators.ERROR_CO
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.eq;
 
+@TestPropertySource(properties = "spring.jpa.properties.hibernate.generate_statistics=true")
 class ListContentTest extends IntegrationTest {
     private static final UUID ARTICLE_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
     private static final UUID VIDEO_ID = UUID.fromString("00000000-0000-0000-0000-000000000002");
@@ -33,26 +39,22 @@ class ListContentTest extends IntegrationTest {
 
     private static final String ARTICLE = """
             {"id":"00000000-0000-0000-0000-000000000001","type":"ARTICLE","title":"Article",
-             "text":"Article text","author":"Author","publicationDate":"2026-01-01","url":null,
-             "audioUrl":null,"durationSeconds":null,"episodes":[],
              "createdAt":"2026-01-01T10:00:00Z","updatedAt":"2026-01-01T10:00:00Z"}
             """;
     private static final String VIDEO = """
             {"id":"00000000-0000-0000-0000-000000000002","type":"VIDEO","title":"Video",
-             "text":null,"author":null,"publicationDate":null,"url":"https://example.com/video",
-             "audioUrl":null,"durationSeconds":120,"episodes":[],
              "createdAt":"2026-01-01T11:00:00Z","updatedAt":"2026-01-01T11:00:00Z"}
             """;
     private static final String PODCAST = """
             {"id":"00000000-0000-0000-0000-000000000003","type":"PODCAST","title":"Podcast",
-             "text":null,"author":null,"publicationDate":null,"url":null,
-             "audioUrl":"https://example.com/audio","durationSeconds":null,
-             "episodes":[{"number":1,"title":"Episode","durationSeconds":60}],
              "createdAt":"2026-01-01T12:00:00Z","updatedAt":"2026-01-01T12:00:00Z"}
             """;
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
 
     @MockitoSpyBean
     private ContentService contentService;
@@ -75,7 +77,7 @@ class ListContentTest extends IntegrationTest {
         var response = get("/api/content");
 
         assertThat(response.statusCode()).isEqualTo(200);
-        JSONAssert.assertEquals("[]", response.body(), JSONCompareMode.STRICT);
+        JSONAssert.assertEquals(pageJson("[]", 0, 20, 0, 0), response.body(), JSONCompareMode.STRICT);
 
         assertThat(content.allContent()).isEmpty();
         assertThat(content.allEpisodes()).isEmpty();
@@ -86,7 +88,7 @@ class ListContentTest extends IntegrationTest {
     @MethodSource("unexpectedFailures")
     void returnsInternalServerErrorForUnexpectedFailure(RuntimeException exception) throws Exception {
         var article = content.seedArticle(ARTICLE_ID);
-        doThrow(exception).when(contentService).findAll(isNull());
+        doThrow(exception).when(contentService).findAll(isNull(), eq(0), eq(20));
 
         var response = get("/api/content");
 
@@ -112,7 +114,7 @@ class ListContentTest extends IntegrationTest {
         var response = get("/api/content");
 
         assertThat(response.statusCode()).isEqualTo(200);
-        JSONAssert.assertEquals("[" + PODCAST + "," + VIDEO + "," + ARTICLE + "]",
+        JSONAssert.assertEquals(pageJson("[" + PODCAST + "," + VIDEO + "," + ARTICLE + "]", 0, 20, 3, 1),
                 response.body(), JSONCompareMode.STRICT);
 
         assertUnchanged(data);
@@ -126,7 +128,7 @@ class ListContentTest extends IntegrationTest {
         var response = get("/api/content?type=" + type);
 
         assertThat(response.statusCode()).isEqualTo(200);
-        JSONAssert.assertEquals("[" + expected + "]", response.body(), JSONCompareMode.STRICT);
+        JSONAssert.assertEquals(pageJson("[" + expected + "]", 0, 20, 1, 1), response.body(), JSONCompareMode.STRICT);
 
         assertUnchanged(data);
     }
@@ -144,6 +146,113 @@ class ListContentTest extends IntegrationTest {
                 """, response.body(), ERROR_COMPARATOR);
 
         assertUnchanged(data);
+    }
+
+    @Test
+    void paginatesContentAndPreservesOrdering() throws Exception {
+        var data = seedContent();
+
+        var first = get("/api/content?page=0&size=2");
+        var second = get("/api/content?page=1&size=2");
+        var beyond = get("/api/content?page=2&size=2");
+
+        assertThat(first.statusCode()).isEqualTo(200);
+        JSONAssert.assertEquals(pageJson("[" + PODCAST + "," + VIDEO + "]", 0, 2, 3, 2),
+                first.body(), JSONCompareMode.STRICT);
+        assertThat(second.statusCode()).isEqualTo(200);
+        JSONAssert.assertEquals(pageJson("[" + ARTICLE + "]", 1, 2, 3, 2),
+                second.body(), JSONCompareMode.STRICT);
+        assertThat(beyond.statusCode()).isEqualTo(200);
+        JSONAssert.assertEquals(pageJson("[]", 2, 2, 3, 2), beyond.body(), JSONCompareMode.STRICT);
+
+        assertUnchanged(data);
+    }
+
+    @Test
+    void ordersEqualTimestampsByIdAcrossPages() throws Exception {
+        content.seedArticle(ARTICLE_ID);
+        content.seedVideo(VIDEO_ID);
+        jdbc.update("UPDATE content SET created_at = ? WHERE id = ?",
+                java.sql.Timestamp.from(java.time.Instant.parse("2026-01-01T10:00:00Z")), VIDEO_ID);
+        var rows = content.allContent();
+        var video = new JSONObject(VIDEO);
+        video.put("createdAt", "2026-01-01T10:00:00Z");
+
+        var first = get("/api/content?page=0&size=1");
+        var second = get("/api/content?page=1&size=1");
+
+        assertThat(first.statusCode()).isEqualTo(200);
+        JSONAssert.assertEquals(pageJson("[" + video + "]", 0, 1, 2, 2), first.body(), JSONCompareMode.STRICT);
+        assertThat(second.statusCode()).isEqualTo(200);
+        JSONAssert.assertEquals(pageJson("[" + ARTICLE + "]", 1, 1, 2, 2), second.body(), JSONCompareMode.STRICT);
+        assertThat(content.allContent()).containsExactlyInAnyOrderElementsOf(rows);
+        assertThat(content.allEpisodes()).isEmpty();
+        assertThat(users.findAll()).isEmpty();
+    }
+
+    @Test
+    void filteredPagesReportFilteredTotals() throws Exception {
+        var data = seedContent();
+
+        var response = get("/api/content?type=PODCAST&page=0&size=1");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        JSONAssert.assertEquals(pageJson("[" + PODCAST + "]", 0, 1, 1, 1),
+                response.body(), JSONCompareMode.STRICT);
+        assertUnchanged(data);
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidPagination")
+    void rejectsInvalidPagination(String query, String message) throws Exception {
+        var data = seedContent();
+
+        var response = get("/api/content?" + query);
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        JSONAssert.assertEquals("""
+                {"timestamp":"dynamic","status":400,"error":"Bad Request",
+                 "message":"%s","path":"/api/content"}
+                """.formatted(message), response.body(), ERROR_COMPARATOR);
+        assertUnchanged(data);
+    }
+
+    private static Stream<Arguments> invalidPagination() {
+        return Stream.of(
+                Arguments.of("page=-1", "findAll.page: must be greater than or equal to 0"),
+                Arguments.of("page=21474837", "findAll.page: must be less than or equal to 21474836"),
+                Arguments.of("size=0", "findAll.size: must be greater than or equal to 1"),
+                Arguments.of("size=101", "findAll.size: must be less than or equal to 100"),
+                Arguments.of("page=bad", "Invalid value for parameter: page"));
+    }
+
+    @Test
+    void listingDoesNotFetchEpisodesPerRecord() throws Exception {
+        var data = seedContent();
+        var statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+
+        statistics.clear();
+        var first = get("/api/content?page=0&size=1");
+        long oneItemQueries = statistics.getPrepareStatementCount();
+
+        statistics.clear();
+        var second = get("/api/content?page=0&size=2");
+        long twoItemQueries = statistics.getPrepareStatementCount();
+
+        assertThat(first.statusCode()).isEqualTo(200);
+        JSONAssert.assertEquals(pageJson("[" + PODCAST + "]", 0, 1, 3, 3), first.body(), JSONCompareMode.STRICT);
+        assertThat(second.statusCode()).isEqualTo(200);
+        JSONAssert.assertEquals(pageJson("[" + PODCAST + "," + VIDEO + "]", 0, 2, 3, 2),
+                second.body(), JSONCompareMode.STRICT);
+        assertThat(oneItemQueries).isEqualTo(2);
+        assertThat(twoItemQueries).isEqualTo(2);
+        assertUnchanged(data);
+    }
+
+    private static String pageJson(String items, int page, int size, int totalElements, int totalPages) {
+        return """
+                {"content":%s,"page":%d,"size":%d,"totalElements":%d,"totalPages":%d}
+                """.formatted(items, page, size, totalElements, totalPages);
     }
 
     private static Stream<Arguments> contentTypes() {

@@ -1,6 +1,7 @@
 package ru.dmitry.mediaportal.controller;
 
 import ru.dmitry.mediaportal.dto.ContentResponse;
+import ru.dmitry.mediaportal.dto.ContentPage;
 import ru.dmitry.mediaportal.dto.CreateContentRequest;
 import ru.dmitry.mediaportal.dto.ErrorResponse;
 import ru.dmitry.mediaportal.dto.PopularContentResponse;
@@ -64,12 +65,14 @@ public class ContentController {
     @Operation(summary = "List content")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Content list"),
-            @ApiResponse(responseCode = "400", description = "Invalid content type",
+            @ApiResponse(responseCode = "400", description = "Invalid content type or pagination",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
     })
-    public List<ContentResponse> findAll(
-            @RequestParam(required = false) ContentType type) {
-        return contentService.findAll(type);
+    public ContentPage findAll(
+            @RequestParam(required = false) ContentType type,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(21474836) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        return contentService.findAll(type, page, size);
     }
 
     @GetMapping("/popular")

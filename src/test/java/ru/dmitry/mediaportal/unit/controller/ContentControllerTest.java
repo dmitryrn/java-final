@@ -2,6 +2,7 @@ package ru.dmitry.mediaportal.unit.controller;
 
 import ru.dmitry.mediaportal.controller.ContentController;
 import ru.dmitry.mediaportal.dto.ContentResponse;
+import ru.dmitry.mediaportal.dto.ContentPage;
 import ru.dmitry.mediaportal.dto.CreateContentRequest;
 import ru.dmitry.mediaportal.dto.PopularContentResponse;
 import ru.dmitry.mediaportal.dto.ViewResponse;
@@ -35,10 +36,10 @@ class ContentControllerTest {
 
     @Test
     void listsContentByType() {
-        var expected = List.of(mock(ContentResponse.class));
-        when(service.findAll(ContentType.ARTICLE)).thenReturn(expected);
+        var expected = new ContentPage(List.of(), 0, 20, 0, 0);
+        when(service.findAll(ContentType.ARTICLE, 0, 20)).thenReturn(expected);
 
-        assertThat(controller.findAll(ContentType.ARTICLE)).isEqualTo(expected);
+        assertThat(controller.findAll(ContentType.ARTICLE, 0, 20)).isEqualTo(expected);
     }
 
     @Test

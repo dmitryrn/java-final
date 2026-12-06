@@ -3,6 +3,10 @@ package ru.dmitry.mediaportal.unit.service;
 import ru.dmitry.mediaportal.service.AnalyticsService;
 import ru.dmitry.mediaportal.service.ContentService;
 import ru.dmitry.mediaportal.dto.ContentResponse;
+import ru.dmitry.mediaportal.dto.ContentSummary;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import ru.dmitry.mediaportal.dto.CreateContentRequest;
 import ru.dmitry.mediaportal.dto.EpisodeRequest;
 import ru.dmitry.mediaportal.entity.Content;
@@ -156,14 +160,14 @@ class ContentServiceTest {
     @Test
     void listsAllAndFiltersByType() {
         var service = new ContentService(contentRepository, analyticsService);
-        var content = new Content();
-        content.setType(ContentType.ARTICLE);
-        content.setTitle("Article");
-        when(contentRepository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(content));
-        when(contentRepository.findAllByTypeOrderByCreatedAtDesc(ContentType.ARTICLE)).thenReturn(List.of(content));
+        var summary = new ContentSummary(UUID.randomUUID(), ContentType.ARTICLE, "Article", null, null);
+        var pageable = PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "createdAt", "id"));
+        var page = new PageImpl<>(List.of(summary), pageable, 1);
+        when(contentRepository.findSummaries(pageable)).thenReturn(page);
+        when(contentRepository.findSummariesByType(ContentType.ARTICLE, pageable)).thenReturn(page);
 
-        assertThat(service.findAll(null)).singleElement().satisfies(item -> assertThat(item.title()).isEqualTo("Article"));
-        assertThat(service.findAll(ContentType.ARTICLE)).singleElement()
+        assertThat(service.findAll(null, 0, 20).content()).singleElement().satisfies(item -> assertThat(item.title()).isEqualTo("Article"));
+        assertThat(service.findAll(ContentType.ARTICLE, 0, 20).content()).singleElement()
                 .satisfies(item -> assertThat(item.type()).isEqualTo(ContentType.ARTICLE));
     }
 
