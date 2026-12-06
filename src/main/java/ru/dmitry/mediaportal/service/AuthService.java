@@ -13,10 +13,11 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.dao.DataIntegrityViolationException;
+
+import java.sql.SQLException;
 
 @Service
-@Transactional
 public class AuthService {
 
     private final UserRepository userRepository;
@@ -41,11 +42,18 @@ public class AuthService {
             throw new ConflictException("Username is already registered");
         }
 
-        UserEntity user = userRepository.save(new UserEntity(
-                username,
-                passwordEncoder.encode(request.password()),
-                Role.USER));
-        return new RegisterResponse(user.getId(), user.getUsername());
+        try {
+            UserEntity user = userRepository.saveAndFlush(new UserEntity(
+                    username,
+                    passwordEncoder.encode(request.password()),
+                    Role.USER));
+            return new RegisterResponse(user.getId(), user.getUsername());
+        } catch (DataIntegrityViolationException exception) {
+            if (isUniqueViolation(exception) && userRepository.existsByUsername(username)) {
+                throw new ConflictException("Username is already registered");
+            }
+            throw exception;
+        }
     }
 
     public AuthResponse login(LoginRequest request) {
@@ -60,5 +68,14 @@ public class AuthService {
         return new AuthResponse(
                 jwtService.createToken(authentication.getName(), role),
                 "Bearer");
+    }
+
+    private boolean isUniqueViolation(Throwable exception) {
+        for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sqlException && "23505".equals(sqlException.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
     }
 }

@@ -50,13 +50,13 @@ class AuthServiceTest {
                 authenticationManager,
                 jwtService);
         when(userRepository.existsByUsername("editor")).thenReturn(false);
-        when(userRepository.save(any(UserEntity.class)))
+        when(userRepository.saveAndFlush(any(UserEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
         service.register(new RegisterRequest(" editor ", "password123"));
 
         var captor = org.mockito.ArgumentCaptor.forClass(UserEntity.class);
-        verify(userRepository).save(captor.capture());
+        verify(userRepository).saveAndFlush(captor.capture());
         assertThat(captor.getValue().getUsername()).isEqualTo("editor");
         assertThat(captor.getValue().getRole()).isEqualTo(Role.USER);
         assertThat(passwordEncoder.matches("password123", captor.getValue().getPassword())).isTrue();
@@ -95,7 +95,7 @@ class AuthServiceTest {
                 .isInstanceOf(ConflictException.class)
                 .hasMessage("Username is already registered");
 
-        verify(userRepository, never()).save(any());
+        verify(userRepository, never()).saveAndFlush(any());
     }
 
     @Test

@@ -4,14 +4,20 @@ import ru.dmitry.mediaportal.integration.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import ru.dmitry.mediaportal.repository.UserRepository;
 
 import java.util.Map;
 import java.util.UUID;
 
 import static ru.dmitry.mediaportal.integration.support.JsonComparators.ERROR_COMPARATOR;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doReturn;
 
 class RegistrationTest extends IntegrationTest {
+
+    @MockitoSpyBean
+    private UserRepository userRepository;
 
     @Test
     void registersUserAndStoresEncodedPassword() throws Exception {
@@ -62,6 +68,23 @@ class RegistrationTest extends IntegrationTest {
                 }
                 """, response.body(), ERROR_COMPARATOR);
 
+        assertThat(users.findAll()).containsExactly(existingUser);
+    }
+
+    @Test
+    void rejectsUsernameTakenAfterInitialCheck() throws Exception {
+        var existingUser = users.seed("existing", "existing-password");
+        doReturn(false, true).when(userRepository).existsByUsername("existing");
+
+        var response = postJson("/api/auth/register", """
+                {"username":"existing","password":"new-password"}
+                """);
+
+        assertThat(response.statusCode()).isEqualTo(409);
+        JSONAssert.assertEquals("""
+                {"timestamp":"dynamic","status":409,"error":"Conflict",
+                 "message":"Username is already registered","path":"/api/auth/register"}
+                """, response.body(), ERROR_COMPARATOR);
         assertThat(users.findAll()).containsExactly(existingUser);
     }
 

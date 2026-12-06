@@ -3,7 +3,6 @@ package ru.dmitry.mediaportal.exception;
 import ru.dmitry.mediaportal.entity.ContentType;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.validation.BindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -105,11 +104,4 @@ class GlobalExceptionHandlerTest {
         assertThat(result.getStatusCode().value()).isEqualTo(400);
     }
 
-    @Test
-    void handlesDatabaseConstraintViolation() {
-        var result = handler.handleDataIntegrity(new DataIntegrityViolationException("detail"), request);
-
-        assertThat(result.getStatusCode().value()).isEqualTo(409);
-        assertThat(result.getBody().message()).isEqualTo("Data violates a database constraint");
-    }
 }

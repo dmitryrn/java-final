@@ -12,6 +12,9 @@ import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import ru.dmitry.mediaportal.service.ContentService;
 
 import java.util.List;
 import java.util.Map;
@@ -20,6 +23,8 @@ import java.util.stream.Stream;
 
 import static ru.dmitry.mediaportal.integration.support.JsonComparators.ERROR_COMPARATOR;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.ArgumentMatchers.isNull;
 
 class ListContentTest extends IntegrationTest {
     private static final UUID ARTICLE_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
@@ -49,6 +54,9 @@ class ListContentTest extends IntegrationTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @MockitoSpyBean
+    private ContentService contentService;
+
     private ContentFixture content;
 
     @BeforeEach
@@ -72,6 +80,29 @@ class ListContentTest extends IntegrationTest {
         assertThat(content.allContent()).isEmpty();
         assertThat(content.allEpisodes()).isEmpty();
         assertThat(users.findAll()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @MethodSource("unexpectedFailures")
+    void returnsInternalServerErrorForUnexpectedFailure(RuntimeException exception) throws Exception {
+        var article = content.seedArticle(ARTICLE_ID);
+        doThrow(exception).when(contentService).findAll(isNull());
+
+        var response = get("/api/content");
+
+        assertThat(response.statusCode()).isEqualTo(500);
+        JSONAssert.assertEquals("""
+                {"timestamp":"dynamic","status":500,"error":"Internal Server Error","path":"/api/content"}
+                """, response.body(), ERROR_COMPARATOR);
+        assertThat(content.allContent()).containsExactly(article);
+        assertThat(content.allEpisodes()).isEmpty();
+        assertThat(users.findAll()).isEmpty();
+    }
+
+    private static Stream<Arguments> unexpectedFailures() {
+        return Stream.of(
+                Arguments.of(new IllegalStateException("Unexpected failure")),
+                Arguments.of(new DataIntegrityViolationException("Unexpected constraint violation")));
     }
 
     @Test

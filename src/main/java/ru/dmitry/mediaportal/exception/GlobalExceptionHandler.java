@@ -4,7 +4,6 @@ import ru.dmitry.mediaportal.dto.ErrorResponse;
 import ru.dmitry.mediaportal.entity.ContentType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -60,13 +59,6 @@ public class GlobalExceptionHandler {
                 ? "Invalid content type"
                 : "Invalid value for parameter: " + exception.getName();
         return response(HttpStatus.BAD_REQUEST, message, request);
-    }
-
-    @ExceptionHandler(DataIntegrityViolationException.class)
-    ResponseEntity<ErrorResponse> handleDataIntegrity(
-            DataIntegrityViolationException exception,
-            HttpServletRequest request) {
-        return response(HttpStatus.CONFLICT, "Data violates a database constraint", request);
     }
 
     @ExceptionHandler(RedisConnectionFailureException.class)
