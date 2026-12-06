@@ -9,7 +9,7 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin-password}
     depends_on:
-      postgres:
+      app:
         condition: service_healthy
 
   app:
@@ -25,10 +25,14 @@ services:
       JWT_SECRET:
       JWT_EXPIRATION_SECONDS:
     depends_on:
-      init-admin:
-        condition: service_completed_successfully
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:8080/api/content?page=0&size=1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
 
   postgres:
     image: postgres:18.6
