@@ -234,7 +234,7 @@ class ContentRoutesTest extends RedisIntegrationTest {
             assertThat(content.allEpisodes()).isEmpty();
             assertThat(users.findAll()).containsExactly(editor);
 
-            verify(redisConnectionFactory, atLeastOnce()).getReactiveConnection();
+            verify(redisConnectionFactory, atLeastOnce()).getConnection();
         } finally {
             reset(redisConnectionFactory);
         }
@@ -285,7 +285,7 @@ class ContentRoutesTest extends RedisIntegrationTest {
             assertThat(content.allEpisodes()).isEmpty();
             assertThat(users.findAll()).containsExactly(editor);
 
-            verify(redisConnectionFactory, atLeastOnce()).getReactiveConnection();
+            verify(redisConnectionFactory, atLeastOnce()).getConnection();
         } finally {
             reset(redisConnectionFactory);
         }

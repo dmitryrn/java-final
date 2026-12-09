@@ -2,6 +2,7 @@ package ru.dmitry.mediaportal.integration;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,6 +13,8 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import org.skyscreamer.jsonassert.JSONAssert;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.utility.DockerImageName;
@@ -23,6 +26,8 @@ import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static ru.dmitry.mediaportal.integration.support.JsonComparators.ERROR_COMPARATOR;
 
 @TestPropertySource(locations = "file:src/main/resources/application.properties")
 class RedisDoesNotRespondTest extends IntegrationTest {
@@ -103,5 +108,47 @@ class RedisDoesNotRespondTest extends IntegrationTest {
     void handlesRequest(RedisRouteCases.RouteCase route) throws Exception {
         var cases = new RedisRouteCases(jdbc, users, jwtService);
         cases.check(route, this::requestJson);
+    }
+
+    @Test
+    void bypassesCacheAfterFailuresAndRecovers() throws Exception {
+        var path = "/api/content/00000000-0000-0000-0000-000000000099";
+        for (int i = 0; i < 5; i++) {
+            var response = assertTimeoutPreemptively(Duration.ofSeconds(2), () -> get(path));
+            assertThat(response.statusCode()).isEqualTo(404);
+            JSONAssert.assertEquals("""
+                    {"timestamp":"dynamic","status":404,"error":"Not Found",
+                     "message":"Content not found: 00000000-0000-0000-0000-000000000099",
+                     "path":"/api/content/00000000-0000-0000-0000-000000000099"}
+                    """, response.body(), ERROR_COMPARATOR);
+        }
+        assertThat(cacheCircuitBreaker.getState()).isEqualTo(CircuitBreaker.State.OPEN);
+
+        var response = assertTimeoutPreemptively(Duration.ofSeconds(2), () -> get(path));
+        assertThat(response.statusCode()).isEqualTo(404);
+        JSONAssert.assertEquals("""
+                {"timestamp":"dynamic","status":404,"error":"Not Found",
+                 "message":"Content not found: 00000000-0000-0000-0000-000000000099",
+                 "path":"/api/content/00000000-0000-0000-0000-000000000099"}
+                """, response.body(), ERROR_COMPARATOR);
+        assertThat(cacheCircuitBreaker.getMetrics().getNumberOfNotPermittedCalls()).isGreaterThanOrEqualTo(1);
+        assertThat(content.allContent()).isEmpty();
+        assertThat(content.allEpisodes()).isEmpty();
+        assertThat(users.findAll()).isEmpty();
+
+        restartRedis(redis, redisTemplate);
+        await().atMost(Duration.ofSeconds(15)).pollInterval(Duration.ofMillis(200)).untilAsserted(() -> {
+            var recovered = get(path);
+            assertThat(recovered.statusCode()).isEqualTo(404);
+            JSONAssert.assertEquals("""
+                    {"timestamp":"dynamic","status":404,"error":"Not Found",
+                     "message":"Content not found: 00000000-0000-0000-0000-000000000099",
+                     "path":"/api/content/00000000-0000-0000-0000-000000000099"}
+                    """, recovered.body(), ERROR_COMPARATOR);
+            assertThat(cacheCircuitBreaker.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+        });
+        assertThat(content.allContent()).isEmpty();
+        assertThat(content.allEpisodes()).isEmpty();
+        assertThat(users.findAll()).isEmpty();
     }
 }

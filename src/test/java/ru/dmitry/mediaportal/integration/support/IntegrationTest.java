@@ -1,5 +1,6 @@
 package ru.dmitry.mediaportal.integration.support;
 
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -45,12 +46,16 @@ public abstract class IntegrationTest {
     @Autowired
     protected PasswordEncoder passwordEncoder;
 
+    @Autowired
+    protected CircuitBreaker cacheCircuitBreaker;
+
     protected UserFixture users;
 
     private final HttpClient client = HttpClient.newHttpClient();
 
     @BeforeEach
     void setUpDatabase() {
+        cacheCircuitBreaker.reset();
         users = new UserFixture(jdbc, passwordEncoder);
         users.clear();
     }
