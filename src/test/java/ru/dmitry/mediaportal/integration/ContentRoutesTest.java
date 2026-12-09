@@ -6,6 +6,8 @@ import ru.dmitry.mediaportal.service.JwtService;
 import ru.dmitry.mediaportal.service.AnalyticsService;
 import ru.dmitry.mediaportal.service.ContentService;
 import org.json.JSONObject;
+import jakarta.persistence.EntityManagerFactory;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -58,6 +60,9 @@ class ContentRoutesTest extends RedisIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
 
     @Autowired
     private JwtService jwtService;
@@ -389,6 +394,67 @@ class ContentRoutesTest extends RedisIntegrationTest {
         assertThat(content.allContent()).containsExactlyInAnyOrder(article, video);
         assertThat(content.allEpisodes()).isEmpty();
         assertThat(users.findAll()).isEmpty();
+    }
+
+    @Test
+    void popularityLoadsRankedContentInOneQuery() throws Exception {
+        var podcastId = UUID.fromString("00000000-0000-0000-0000-000000000003");
+        var article = content.seedArticle(ID);
+        var video = content.seedVideo(OTHER_ID);
+        var podcast = content.seedPodcast(podcastId);
+        var episode = content.seedEpisode(podcastId);
+        var ranking = new LinkedHashMap<UUID, Long>();
+        ranking.put(podcastId, 8L);
+        ranking.put(MISSING_ID, 7L);
+        ranking.put(ID, 5L);
+        ranking.put(OTHER_ID, 3L);
+
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            if (invocation.getArgument(0, Integer.class) == 1) {
+                var first = new LinkedHashMap<UUID, Long>();
+                first.put(podcastId, 8L);
+                return first;
+            }
+            return ranking;
+        }).when(analyticsService).topContent(anyInt());
+
+        var statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        statistics.setStatisticsEnabled(true);
+        try {
+            statistics.clear();
+            var one = get("/api/content/popular?limit=1");
+            var oneQueries = statistics.getPrepareStatementCount();
+
+            statistics.clear();
+            var multiple = get("/api/content/popular?limit=4");
+            var multipleQueries = statistics.getPrepareStatementCount();
+
+            var podcastJson = """
+                    {"id":"00000000-0000-0000-0000-000000000003","type":"PODCAST","title":"Podcast",
+                     "text":null,"author":null,"publicationDate":null,"url":null,
+                     "audioUrl":"https://example.com/audio","durationSeconds":null,
+                     "episodes":[{"number":1,"title":"Episode","durationSeconds":60}],
+                     "createdAt":"2026-01-01T12:00:00Z","updatedAt":"2026-01-01T12:00:00Z"}
+                    """;
+            assertThat(one.statusCode()).isEqualTo(200);
+            JSONAssert.assertEquals("[{\"content\":" + podcastJson + ",\"views\":8}]",
+                    one.body(), JSONCompareMode.STRICT);
+            assertThat(multiple.statusCode()).isEqualTo(200);
+            JSONAssert.assertEquals("[{\"content\":" + podcastJson + ",\"views\":8},"
+                            + "{\"content\":" + ARTICLE + ",\"views\":5},"
+                            + "{\"content\":" + VIDEO + ",\"views\":3}]",
+                    multiple.body(), JSONCompareMode.STRICT);
+            assertThat(oneQueries).isEqualTo(1);
+            assertThat(multipleQueries).isEqualTo(1);
+            assertThat(content.allContent()).containsExactlyInAnyOrder(article, video, podcast);
+            assertThat(content.allEpisodes()).containsExactly(episode);
+            assertThat(users.findAll()).isEmpty();
+            assertThat(redisTemplate.keys("*")).isEmpty();
+            assertThat(analyticsRedisTemplate.keys("*")).isEmpty();
+        } finally {
+            statistics.setStatisticsEnabled(false);
+        }
     }
 
     @Test

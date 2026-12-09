@@ -21,6 +21,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.LocalDate;
 import java.util.Optional;
@@ -35,6 +36,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class ContentServiceTest {
@@ -246,6 +248,15 @@ class ContentServiceTest {
     }
 
     @Test
+    void popularWithEmptyRankingDoesNotQueryDatabase() {
+        var service = new ContentService(contentRepository, analyticsService);
+        when(analyticsService.topContent(10)).thenReturn(new LinkedHashMap<>());
+
+        assertThat(service.popular(10)).isEmpty();
+        verifyNoInteractions(contentRepository);
+    }
+
+    @Test
     void popularSkipsDeletedContent() {
         var service = new ContentService(contentRepository, analyticsService);
         var existingId = UUID.randomUUID();
@@ -254,15 +265,17 @@ class ContentServiceTest {
         ranking.put(existingId, 5L);
         ranking.put(missingId, 2L);
         var existing = new Content();
+        ReflectionTestUtils.setField(existing, "id", existingId);
         existing.setType(ContentType.ARTICLE);
         existing.setTitle("Article");
         when(analyticsService.topContent(10)).thenReturn(ranking);
-        when(contentRepository.findById(existingId)).thenReturn(Optional.of(existing));
-        when(contentRepository.findById(missingId)).thenReturn(Optional.empty());
+        when(contentRepository.findAllWithEpisodesByIdIn(ranking.keySet())).thenReturn(List.of(existing));
 
         assertThat(service.popular(10)).singleElement().satisfies(item -> {
             assertThat(item.content().title()).isEqualTo("Article");
             assertThat(item.views()).isEqualTo(5);
         });
+        verify(contentRepository).findAllWithEpisodesByIdIn(ranking.keySet());
+        verify(contentRepository, never()).findById(any());
     }
 }

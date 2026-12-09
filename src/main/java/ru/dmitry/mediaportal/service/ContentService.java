@@ -22,6 +22,8 @@ import org.springframework.data.domain.Sort;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class ContentService {
@@ -88,15 +90,17 @@ public class ContentService {
     }
 
     public List<PopularContentResponse> popular(int limit) {
-        return analyticsService.topContent(limit).entrySet().stream()
-                .map(entry -> {
-                    try {
-                        return new PopularContentResponse(findById(entry.getKey()), entry.getValue());
-                    } catch (ResourceNotFoundException exception) {
-                        return null;
-                    }
-                })
-                .filter(response -> response != null)
+        var ranking = analyticsService.topContent(limit);
+        if (ranking.isEmpty()) {
+            return List.of();
+        }
+
+        var content = contentRepository.findAllWithEpisodesByIdIn(ranking.keySet()).stream()
+                .collect(Collectors.toMap(Content::getId, Function.identity()));
+
+        return ranking.entrySet().stream()
+                .filter(entry -> content.containsKey(entry.getKey()))
+                .map(entry -> new PopularContentResponse(ContentResponse.from(content.get(entry.getKey())), entry.getValue()))
                 .toList();
     }
 
