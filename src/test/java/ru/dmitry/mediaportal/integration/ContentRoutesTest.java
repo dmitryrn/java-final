@@ -26,9 +26,14 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static ru.dmitry.mediaportal.integration.support.JsonComparators.ERROR_COMPARATOR;
@@ -360,6 +365,9 @@ class ContentRoutesTest extends RedisIntegrationTest {
         var video = content.seedVideo(OTHER_ID);
 
         var first = postJson("/api/content/" + ID + "/views", "");
+        var existingRanking = analyticsRedisTemplate.keys("content:popular:*");
+        assertThat(existingRanking).hasSize(1);
+        analyticsRedisTemplate.expire(existingRanking.iterator().next(), Duration.ofSeconds(20));
         var second = postJson("/api/content/" + ID + "/views", "");
         var third = postJson("/api/content/" + OTHER_ID + "/views", "");
 
@@ -391,9 +399,109 @@ class ContentRoutesTest extends RedisIntegrationTest {
         assertThat(analyticsRedisTemplate.opsForZSet().size(rankingKey)).isEqualTo(2);
         assertThat(analyticsRedisTemplate.opsForValue().get("content:views:total:" + ID)).isEqualTo("2");
         assertThat(analyticsRedisTemplate.opsForValue().get("content:views:total:" + OTHER_ID)).isEqualTo("1");
+        assertThat(analyticsRedisTemplate.getExpire("content:views:total:" + ID, TimeUnit.SECONDS)).isEqualTo(-1);
+        assertThat(analyticsRedisTemplate.getExpire("content:views:total:" + OTHER_ID, TimeUnit.SECONDS)).isEqualTo(-1);
+        assertThat(analyticsRedisTemplate.keys("*")).containsExactlyInAnyOrder(
+                rankingKey, "content:views:total:" + ID, "content:views:total:" + OTHER_ID);
         assertThat(content.allContent()).containsExactlyInAnyOrder(article, video);
         assertThat(content.allEpisodes()).isEmpty();
         assertThat(users.findAll()).isEmpty();
+    }
+
+    @Test
+    void viewDoesNotChangeCounterIfRankingHasWrongType() throws Exception {
+        var article = content.seedArticle(ID);
+        var counterKey = "content:views:total:" + ID;
+        var rankingKey = "content:popular:" + ZonedDateTime.now(ZoneOffset.UTC)
+                .format(DateTimeFormatter.ofPattern("yyyyMMddHH"));
+        analyticsRedisTemplate.opsForValue().set(counterKey, "10");
+        analyticsRedisTemplate.opsForValue().set(rankingKey, "wrong type");
+
+        var response = postJson("/api/content/" + ID + "/views", "");
+
+        assertThat(response.statusCode()).isEqualTo(500);
+        JSONAssert.assertEquals("""
+                {"timestamp":"dynamic","status":500,"error":"Internal Server Error",
+                 "path":"/api/content/%s/views"}
+                """.formatted(ID), response.body(), ERROR_COMPARATOR);
+        assertThat(analyticsRedisTemplate.keys("*")).containsExactlyInAnyOrder(counterKey, rankingKey);
+        assertThat(analyticsRedisTemplate.opsForValue().get(counterKey)).isEqualTo("10");
+        assertThat(analyticsRedisTemplate.opsForValue().get(rankingKey)).isEqualTo("wrong type");
+        assertThat(analyticsRedisTemplate.getExpire(counterKey, TimeUnit.SECONDS)).isEqualTo(-1);
+        assertThat(analyticsRedisTemplate.getExpire(rankingKey, TimeUnit.SECONDS)).isEqualTo(-1);
+        assertThat(content.allContent()).containsExactly(article);
+        assertThat(content.allEpisodes()).isEmpty();
+        assertThat(users.findAll()).isEmpty();
+        assertThat(redisTemplate.keys("*")).isEmpty();
+    }
+
+    @Test
+    void viewDoesNotChangeRankingIfCounterHasWrongType() throws Exception {
+        var article = content.seedArticle(ID);
+        var counterKey = "content:views:total:" + ID;
+        var rankingKey = "content:popular:" + ZonedDateTime.now(ZoneOffset.UTC)
+                .format(DateTimeFormatter.ofPattern("yyyyMMddHH"));
+        analyticsRedisTemplate.opsForZSet().add(counterKey, "wrong type", 3);
+        analyticsRedisTemplate.opsForZSet().add(rankingKey, ID.toString(), 4);
+        analyticsRedisTemplate.expire(rankingKey, Duration.ofSeconds(600));
+
+        var response = postJson("/api/content/" + ID + "/views", "");
+
+        assertThat(response.statusCode()).isEqualTo(500);
+        JSONAssert.assertEquals("""
+                {"timestamp":"dynamic","status":500,"error":"Internal Server Error",
+                 "path":"/api/content/%s/views"}
+                """.formatted(ID), response.body(), ERROR_COMPARATOR);
+        assertThat(analyticsRedisTemplate.keys("*")).containsExactlyInAnyOrder(counterKey, rankingKey);
+        assertThat(analyticsRedisTemplate.opsForZSet().size(counterKey)).isEqualTo(1);
+        assertThat(analyticsRedisTemplate.opsForZSet().score(counterKey, "wrong type")).isEqualTo(3.0);
+        assertThat(analyticsRedisTemplate.getExpire(counterKey, TimeUnit.SECONDS)).isEqualTo(-1);
+        assertThat(analyticsRedisTemplate.opsForZSet().size(rankingKey)).isEqualTo(1);
+        assertThat(analyticsRedisTemplate.opsForZSet().score(rankingKey, ID.toString())).isEqualTo(4.0);
+        assertThat(analyticsRedisTemplate.getExpire(rankingKey, TimeUnit.SECONDS)).isBetween(570L, 600L);
+        assertThat(content.allContent()).containsExactly(article);
+        assertThat(content.allEpisodes()).isEmpty();
+        assertThat(users.findAll()).isEmpty();
+        assertThat(redisTemplate.keys("*")).isEmpty();
+    }
+
+    @Test
+    void concurrentViewsUpdateCounterAndRanking() throws Exception {
+        var article = content.seedArticle(ID);
+        try (var executor = Executors.newFixedThreadPool(10)) {
+            var requests = IntStream.range(0, 10)
+                    .<java.util.concurrent.Callable<java.net.http.HttpResponse<String>>>mapToObj(
+                            ignored -> () -> postJson("/api/content/" + ID + "/views", ""))
+                    .toList();
+            var results = executor.invokeAll(requests);
+            var counts = new java.util.HashSet<Long>();
+
+            for (var result : results) {
+                var response = result.get();
+                assertThat(response.statusCode()).isEqualTo(200);
+                long total = new JSONObject(response.body()).getLong("totalViews");
+                JSONAssert.assertEquals("""
+                        {"contentId":"%s","totalViews":%d}
+                        """.formatted(ID, total), response.body(), JSONCompareMode.STRICT);
+                counts.add(total);
+            }
+
+            assertThat(counts).containsExactlyInAnyOrder(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L);
+            var rankings = analyticsRedisTemplate.keys("content:popular:*");
+            assertThat(rankings).hasSize(1);
+            var rankingKey = rankings.iterator().next();
+            assertThat(analyticsRedisTemplate.keys("*")).containsExactlyInAnyOrder(
+                    rankingKey, "content:views:total:" + ID);
+            assertThat(analyticsRedisTemplate.opsForValue().get("content:views:total:" + ID)).isEqualTo("10");
+            assertThat(analyticsRedisTemplate.getExpire("content:views:total:" + ID, TimeUnit.SECONDS)).isEqualTo(-1);
+            assertThat(analyticsRedisTemplate.opsForZSet().size(rankingKey)).isEqualTo(1);
+            assertThat(analyticsRedisTemplate.opsForZSet().score(rankingKey, ID.toString())).isEqualTo(10.0);
+            assertThat(analyticsRedisTemplate.getExpire(rankingKey, TimeUnit.SECONDS)).isBetween(7140L, 7200L);
+            assertThat(content.allContent()).containsExactly(article);
+            assertThat(content.allEpisodes()).isEmpty();
+            assertThat(users.findAll()).isEmpty();
+            assertThat(redisTemplate.keys("*")).isEmpty();
+        }
     }
 
     @Test

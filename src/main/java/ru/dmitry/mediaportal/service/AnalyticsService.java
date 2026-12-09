@@ -5,13 +5,15 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.stereotype.Service;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.redis.core.script.RedisScript;
 
-import java.time.Duration;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -19,6 +21,8 @@ import java.util.function.Supplier;
 public class AnalyticsService {
 
     private static final DateTimeFormatter HOUR_FORMAT = DateTimeFormatter.ofPattern("yyyyMMddHH");
+    private static final RedisScript<Long> REGISTER_VIEW = RedisScript.of(
+            new ClassPathResource("redis/register-view.lua"), Long.class);
 
     private final StringRedisTemplate redisTemplate;
 
@@ -31,12 +35,8 @@ public class AnalyticsService {
     }
 
     private long registerViewInRedis(UUID contentId) {
-        String contentKey = totalViewsKey(contentId);
-        Long totalViews = redisTemplate.opsForValue().increment(contentKey);
-
-        String rankingKey = hourlyRankingKey();
-        redisTemplate.opsForZSet().incrementScore(rankingKey, contentId.toString(), 1);
-        redisTemplate.expire(rankingKey, Duration.ofHours(2));
+        Long totalViews = redisTemplate.execute(REGISTER_VIEW,
+                List.of(totalViewsKey(contentId), hourlyRankingKey()), contentId.toString());
 
         return totalViews == null ? 0 : totalViews;
     }

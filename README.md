@@ -260,8 +260,9 @@ GET /api/content?type=PODCAST
 }
 ```
 
-`POST /api/content/{id}/views` увеличивает общий счётчик просмотров и обновляет
-рейтинг текущего часа в Redis Sorted Set. `GET /api/content/popular` возвращает
+`POST /api/content/{id}/views` одним Lua-скриптом увеличивает общий счётчик,
+обновляет рейтинг текущего часа в Redis Sorted Set и задаёт срок его жизни.
+`GET /api/content/popular` возвращает
 наиболее просматриваемый контент за текущий час по UTC.
 
 ## Использование Redis
