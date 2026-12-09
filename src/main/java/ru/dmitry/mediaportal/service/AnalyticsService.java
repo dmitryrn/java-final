@@ -1,6 +1,8 @@
 package ru.dmitry.mediaportal.service;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -10,6 +12,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 @Service
 public class AnalyticsService {
@@ -23,6 +26,10 @@ public class AnalyticsService {
     }
 
     public long registerView(UUID contentId) {
+        return redisCall(() -> registerViewInRedis(contentId));
+    }
+
+    private long registerViewInRedis(UUID contentId) {
         String contentKey = totalViewsKey(contentId);
         Long totalViews = redisTemplate.opsForValue().increment(contentKey);
 
@@ -34,8 +41,8 @@ public class AnalyticsService {
     }
 
     public Map<UUID, Long> topContent(int limit) {
-        var entries = redisTemplate.opsForZSet()
-                .reverseRangeWithScores(hourlyRankingKey(), 0, limit - 1);
+        var entries = redisCall(() -> redisTemplate.opsForZSet()
+                .reverseRangeWithScores(hourlyRankingKey(), 0, limit - 1));
         Map<UUID, Long> result = new LinkedHashMap<>();
 
         if (entries == null) {
@@ -52,6 +59,14 @@ public class AnalyticsService {
             }
         }
         return result;
+    }
+
+    private <T> T redisCall(Supplier<T> operation) {
+        try {
+            return operation.get();
+        } catch (QueryTimeoutException exception) {
+            throw new RedisConnectionFailureException("Redis command timed out", exception);
+        }
     }
 
     private String hourlyRankingKey() {

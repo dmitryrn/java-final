@@ -70,7 +70,7 @@ public class ContentController {
     })
     public ContentPage findAll(
             @RequestParam(required = false) ContentType type,
-            @RequestParam(defaultValue = "0") @Min(0) @Max(21474836) int page,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(10000) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
         return contentService.findAll(type, page, size);
     }

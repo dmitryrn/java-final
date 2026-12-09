@@ -169,6 +169,17 @@ class ListContentTest extends IntegrationTest {
     }
 
     @Test
+    void acceptsMaximumPage() throws Exception {
+        var data = seedContent();
+
+        var response = get("/api/content?page=10000&size=100");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        JSONAssert.assertEquals(pageJson("[]", 10000, 100, 3, 1), response.body(), JSONCompareMode.STRICT);
+        assertUnchanged(data);
+    }
+
+    @Test
     void ordersEqualTimestampsByIdAcrossPages() throws Exception {
         content.seedArticle(ARTICLE_ID);
         content.seedVideo(VIDEO_ID);
@@ -220,7 +231,7 @@ class ListContentTest extends IntegrationTest {
     private static Stream<Arguments> invalidPagination() {
         return Stream.of(
                 Arguments.of("page=-1", "findAll.page: must be greater than or equal to 0"),
-                Arguments.of("page=21474837", "findAll.page: must be less than or equal to 21474836"),
+                Arguments.of("page=10001", "findAll.page: must be less than or equal to 10000"),
                 Arguments.of("size=0", "findAll.size: must be greater than or equal to 1"),
                 Arguments.of("size=101", "findAll.size: must be less than or equal to 100"),
                 Arguments.of("page=bad", "Invalid value for parameter: page"));

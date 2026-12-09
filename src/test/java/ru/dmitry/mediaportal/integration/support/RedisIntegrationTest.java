@@ -11,7 +11,7 @@ import org.testcontainers.utility.DockerImageName;
 
 public abstract class RedisIntegrationTest extends IntegrationTest {
     @Container
-    static final GenericContainer<?> redis = new GenericContainer<>(DockerImageName.parse("redis:8-alpine"))
+    protected static final GenericContainer<?> redis = new GenericContainer<>(DockerImageName.parse("redis:8-alpine"))
             .withExposedPorts(6379);
 
     @DynamicPropertySource
