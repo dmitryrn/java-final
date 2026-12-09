@@ -4,6 +4,8 @@ import ru.dmitry.mediaportal.dto.ErrorResponse;
 import ru.dmitry.mediaportal.entity.ContentType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -17,6 +19,7 @@ import java.time.Instant;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     @ExceptionHandler(ResourceNotFoundException.class)
     ResponseEntity<ErrorResponse> handleNotFound(
@@ -62,7 +65,9 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(RedisConnectionFailureException.class)
-    ResponseEntity<ErrorResponse> handleRedisUnavailable(HttpServletRequest request) {
+    ResponseEntity<ErrorResponse> handleRedisUnavailable(
+            RedisConnectionFailureException exception, HttpServletRequest request) {
+        log.warn("Redis unavailable for {}: {}", request.getRequestURI(), exception.toString());
         return response(HttpStatus.SERVICE_UNAVAILABLE, "Analytics temporarily unavailable", request);
     }
 
