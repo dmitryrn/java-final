@@ -1,6 +1,7 @@
 package ru.dmitry.mediaportal.config;
 
 import org.springframework.cache.CacheManager;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.cache.Cache;
 import org.springframework.cache.annotation.EnableCaching;
 import org.springframework.cache.interceptor.CacheErrorHandler;
@@ -50,7 +51,7 @@ public class CacheConfig implements CachingConfigurer {
     }
 
     @Bean
-    CacheManager cacheManager(RedisConnectionFactory connectionFactory) {
+    CacheManager cacheManager(@Qualifier("cacheRedisConnectionFactory") RedisConnectionFactory connectionFactory) {
         RedisCacheConfiguration configuration = RedisCacheConfiguration.defaultCacheConfig()
                 .entryTtl(Duration.ofMinutes(10))
                 .disableCachingNullValues()

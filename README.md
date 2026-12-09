@@ -8,7 +8,7 @@
 
 - Java 21 и Spring Boot 4.0.8
 - PostgreSQL для хранения контента и пользователей
-- Redis для кеширования, счётчиков просмотров и рейтинга популярности
+- Два экземпляра Redis: для кеширования и для аналитики просмотров
 - Spring Security с аутентификацией через JWT
 - Документация Swagger/OpenAPI
 
@@ -278,10 +278,12 @@ GET /api/content?type=PODCAST
   счётчиком уникальных посетителей.
 - **Кеш:** `GET /api/content/{id}` кешируется в `content::<id>` с помощью
   `@Cacheable` на 10 минут. Обновление и удаление записи очищают её кеш.
-- **Работа без Redis:** приложение запускается и основные операции с контентом работают при
-  недоступности Redis: данные читаются и сохраняются в PostgreSQL, а ошибки
-  кеша записываются в лог. Аналитика по-прежнему зависит от Redis: при ошибке
-  соединения её маршруты возвращают `503 Service Unavailable`.
+- **Разделение:** `redis-cache` используется для кеша, `redis-analytics` — для
+  счётчиков и рейтинга. Данные аналитики хранятся в памяти и могут потеряться при
+  пересоздании контейнера.
+- **Работа без Redis:** при недоступности `redis-cache` основные операции с
+  контентом продолжают работать через PostgreSQL. При недоступности
+  `redis-analytics` маршруты аналитики возвращают `503 Service Unavailable`.
 - **Устаревший кеш:** если очистка кеша после изменения или удаления не удалась,
   после восстановления Redis возможно чтение устаревшей записи до истечения её
   TTL (не более 10 минут).
@@ -290,14 +292,15 @@ GET /api/content?type=PODCAST
 выше ключи можно посмотреть внутри контейнера:
 
 ```bash
-docker compose exec redis redis-cli --scan --pattern 'content:*'
+docker compose exec redis-cache redis-cli --scan --pattern 'content::*'
+docker compose exec redis-analytics redis-cli --scan --pattern 'content:*'
 ```
 
 Для проверки срока жизни подставьте один из полученных ключей:
 
 ```bash
-docker compose exec redis redis-cli TTL 'content::<id>'
-docker compose exec redis redis-cli TTL 'content:popular:<yyyyMMddHH>'
+docker compose exec redis-cache redis-cli TTL 'content::<id>'
+docker compose exec redis-analytics redis-cli TTL 'content:popular:<yyyyMMddHH>'
 ```
 
 TTL возвращается в секундах: положительное значение означает время до истечения;

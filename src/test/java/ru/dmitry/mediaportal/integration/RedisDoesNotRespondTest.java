@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -30,10 +31,17 @@ class RedisDoesNotRespondTest extends IntegrationTest {
             .withExposedPorts(6379)
             .withCommand("sh", "-c", "while true; do redis-server --save '' --appendonly no; done");
 
+    @Container
+    static final GenericContainer<?> analyticsRedis = new GenericContainer<>(DockerImageName.parse("redis:8-alpine"))
+            .withExposedPorts(6379)
+            .withCommand("sh", "-c", "while true; do redis-server --save '' --appendonly no; done");
+
     @DynamicPropertySource
     static void redisProperties(DynamicPropertyRegistry properties) {
         properties.add("spring.data.redis.host", redis::getHost);
         properties.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+        properties.add("app.analytics.redis.host", analyticsRedis::getHost);
+        properties.add("app.analytics.redis.port", () -> analyticsRedis.getMappedPort(6379));
     }
 
     @Autowired
@@ -45,7 +53,12 @@ class RedisDoesNotRespondTest extends IntegrationTest {
     private ContentFixture content;
 
     @Autowired
+    @Qualifier("cacheRedisTemplate")
     private StringRedisTemplate redisTemplate;
+
+    @Autowired
+    @Qualifier("analyticsRedisTemplate")
+    private StringRedisTemplate analyticsRedisTemplate;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -54,25 +67,35 @@ class RedisDoesNotRespondTest extends IntegrationTest {
         try (var connection = redisTemplate.getConnectionFactory().getConnection()) {
             assertThat(connection.ping()).isEqualTo("PONG");
         }
+        try (var connection = analyticsRedisTemplate.getConnectionFactory().getConnection()) {
+            assertThat(connection.ping()).isEqualTo("PONG");
+        }
         // a pause for one year, this means it's paused forever
         assertThat(redis.execInContainer("redis-cli", "CLIENT", "PAUSE", "31536000000").getStdout().trim())
+                .isEqualTo("OK");
+        assertThat(analyticsRedis.execInContainer("redis-cli", "CLIENT", "PAUSE", "31536000000").getStdout().trim())
                 .isEqualTo("OK");
     }
 
     @AfterEach
     void cleanUp() throws Exception {
-        ((LettuceConnectionFactory) redisTemplate.getConnectionFactory()).resetConnection();
+        restartRedis(redis, redisTemplate);
+        restartRedis(analyticsRedis, analyticsRedisTemplate);
 
-        var stopped = redis.execInContainer("sh", "-c", "kill -9 $(pidof redis-server)");
+        content.clear();
+    }
+
+    private void restartRedis(GenericContainer<?> container, StringRedisTemplate template) throws Exception {
+        ((LettuceConnectionFactory) template.getConnectionFactory()).resetConnection();
+
+        var stopped = container.execInContainer("sh", "-c", "kill -9 $(pidof redis-server)");
         assertThat(stopped.getExitCode()).isZero();
 
         await().atMost(Duration.ofSeconds(10)).ignoreExceptions().untilAsserted(() -> {
-            try (var connection = redisTemplate.getConnectionFactory().getConnection()) {
+            try (var connection = template.getConnectionFactory().getConnection()) {
                 assertThat(connection.ping()).isEqualTo("PONG");
             }
         });
-
-        content.clear();
     }
 
     @ParameterizedTest(name = "{0}")

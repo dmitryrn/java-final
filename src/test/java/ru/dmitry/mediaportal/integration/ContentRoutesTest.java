@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -68,7 +69,12 @@ class ContentRoutesTest extends RedisIntegrationTest {
     private AnalyticsService analyticsService;
 
     @MockitoSpyBean
+    @Qualifier("cacheRedisConnectionFactory")
     private LettuceConnectionFactory redisConnectionFactory;
+
+    @MockitoSpyBean
+    @Qualifier("analyticsRedisConnectionFactory")
+    private LettuceConnectionFactory analyticsRedisConnectionFactory;
 
     private ContentFixture content;
 
@@ -105,7 +111,7 @@ class ContentRoutesTest extends RedisIntegrationTest {
     @Test
     void retrievesArticleWhenRedisIsUnavailable() throws Exception {
         var article = content.seedArticle(ID);
-        failRedisConnections();
+        failRedisConnections(redisConnectionFactory);
 
         try {
             var response = get("/api/content/" + ID);
@@ -192,7 +198,7 @@ class ContentRoutesTest extends RedisIntegrationTest {
         var original = content.seedArticle(ID);
         var editor = users.seed("editor", "password123", "ADMIN");
         String token = jwtService.createToken("editor", "ADMIN");
-        failRedisConnections();
+        failRedisConnections(redisConnectionFactory);
 
         try {
             var response = requestJson("PUT", "/api/content/" + ID, """
@@ -267,7 +273,7 @@ class ContentRoutesTest extends RedisIntegrationTest {
         content.seedArticle(ID);
         var editor = users.seed("editor", "password123", "ADMIN");
         String token = jwtService.createToken("editor", "ADMIN");
-        failRedisConnections();
+        failRedisConnections(redisConnectionFactory);
 
         try {
             var response = requestJson("DELETE", "/api/content/" + ID, "", token);
@@ -285,12 +291,52 @@ class ContentRoutesTest extends RedisIntegrationTest {
         }
     }
 
-    private void failRedisConnections() {
-        reset(redisConnectionFactory);
+    private void failRedisConnections(LettuceConnectionFactory connectionFactory) {
+        reset(connectionFactory);
         doThrow(new RedisConnectionFailureException("Redis unavailable"))
-                .when(redisConnectionFactory).getConnection();
+                .when(connectionFactory).getConnection();
         doThrow(new RedisConnectionFailureException("Redis unavailable"))
-                .when(redisConnectionFactory).getReactiveConnection();
+                .when(connectionFactory).getReactiveConnection();
+    }
+
+    @Test
+    void analyticsWorksWhenCacheRedisIsUnavailable() throws Exception {
+        var article = content.seedArticle(ID);
+        failRedisConnections(redisConnectionFactory);
+
+        try {
+            var response = postJson("/api/content/" + ID + "/views", "");
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            JSONAssert.assertEquals("""
+                    {"contentId":"%s","totalViews":1}
+                    """.formatted(ID), response.body(), JSONCompareMode.STRICT);
+            assertThat(analyticsRedisTemplate.opsForValue().get("content:views:total:" + ID)).isEqualTo("1");
+            assertThat(content.allContent()).containsExactly(article);
+            assertThat(content.allEpisodes()).isEmpty();
+            assertThat(users.findAll()).isEmpty();
+        } finally {
+            reset(redisConnectionFactory);
+        }
+    }
+
+    @Test
+    void cacheWorksWhenAnalyticsRedisIsUnavailable() throws Exception {
+        var article = content.seedArticle(ID);
+        failRedisConnections(analyticsRedisConnectionFactory);
+
+        try {
+            var response = get("/api/content/" + ID);
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            JSONAssert.assertEquals(ARTICLE, response.body(), JSONCompareMode.STRICT);
+            assertThat(redisTemplate.keys("*")).containsExactly("content::" + ID);
+            assertThat(content.allContent()).containsExactly(article);
+            assertThat(content.allEpisodes()).isEmpty();
+            assertThat(users.findAll()).isEmpty();
+        } finally {
+            reset(analyticsRedisConnectionFactory);
+        }
     }
 
     @Test
@@ -330,16 +376,16 @@ class ContentRoutesTest extends RedisIntegrationTest {
         JSONAssert.assertEquals("[{\"content\":" + ARTICLE + ",\"views\":2},{\"content\":"
                 + VIDEO + ",\"views\":1}]", ranking.body(), JSONCompareMode.STRICT);
 
-        var rankingKeys = redisTemplate.keys("content:popular:*");
+        var rankingKeys = analyticsRedisTemplate.keys("content:popular:*");
         assertThat(rankingKeys).hasSize(1);
         String rankingKey = rankingKeys.iterator().next();
         assertThat(rankingKey).matches("content:popular:\\d{10}");
-        assertThat(redisTemplate.getExpire(rankingKey, TimeUnit.SECONDS)).isBetween(7140L, 7200L);
-        assertThat(redisTemplate.opsForZSet().score(rankingKey, ID.toString())).isEqualTo(2.0);
-        assertThat(redisTemplate.opsForZSet().score(rankingKey, OTHER_ID.toString())).isEqualTo(1.0);
-        assertThat(redisTemplate.opsForZSet().size(rankingKey)).isEqualTo(2);
-        assertThat(redisTemplate.opsForValue().get("content:views:total:" + ID)).isEqualTo("2");
-        assertThat(redisTemplate.opsForValue().get("content:views:total:" + OTHER_ID)).isEqualTo("1");
+        assertThat(analyticsRedisTemplate.getExpire(rankingKey, TimeUnit.SECONDS)).isBetween(7140L, 7200L);
+        assertThat(analyticsRedisTemplate.opsForZSet().score(rankingKey, ID.toString())).isEqualTo(2.0);
+        assertThat(analyticsRedisTemplate.opsForZSet().score(rankingKey, OTHER_ID.toString())).isEqualTo(1.0);
+        assertThat(analyticsRedisTemplate.opsForZSet().size(rankingKey)).isEqualTo(2);
+        assertThat(analyticsRedisTemplate.opsForValue().get("content:views:total:" + ID)).isEqualTo("2");
+        assertThat(analyticsRedisTemplate.opsForValue().get("content:views:total:" + OTHER_ID)).isEqualTo("1");
         assertThat(content.allContent()).containsExactlyInAnyOrder(article, video);
         assertThat(content.allEpisodes()).isEmpty();
         assertThat(users.findAll()).isEmpty();
@@ -348,7 +394,7 @@ class ContentRoutesTest extends RedisIntegrationTest {
     @Test
     void returnsErrorForViewWhenRedisIsUnavailable() throws Exception {
         var article = content.seedArticle(ID);
-        failRedisConnections();
+        failRedisConnections(analyticsRedisConnectionFactory);
 
         try {
             var response = postJson("/api/content/" + ID + "/views", "");
@@ -362,16 +408,16 @@ class ContentRoutesTest extends RedisIntegrationTest {
             assertThat(content.allContent()).containsExactly(article);
             assertThat(content.allEpisodes()).isEmpty();
             assertThat(users.findAll()).isEmpty();
-            verify(redisConnectionFactory, atLeastOnce()).getConnection();
+            verify(analyticsRedisConnectionFactory, atLeastOnce()).getConnection();
         } finally {
-            reset(redisConnectionFactory);
+            reset(analyticsRedisConnectionFactory);
         }
     }
 
     @Test
     void returnsErrorForPopularityWhenRedisIsUnavailable() throws Exception {
         var article = content.seedArticle(ID);
-        failRedisConnections();
+        failRedisConnections(analyticsRedisConnectionFactory);
 
         try {
             var response = get("/api/content/popular");
@@ -385,9 +431,9 @@ class ContentRoutesTest extends RedisIntegrationTest {
             assertThat(content.allContent()).containsExactly(article);
             assertThat(content.allEpisodes()).isEmpty();
             assertThat(users.findAll()).isEmpty();
-            verify(redisConnectionFactory, atLeastOnce()).getConnection();
+            verify(analyticsRedisConnectionFactory, atLeastOnce()).getConnection();
         } finally {
-            reset(redisConnectionFactory);
+            reset(analyticsRedisConnectionFactory);
         }
     }
 

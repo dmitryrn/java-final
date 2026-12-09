@@ -1,6 +1,7 @@
 package ru.dmitry.mediaportal.service;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.stereotype.Service;
@@ -21,7 +22,7 @@ public class AnalyticsService {
 
     private final StringRedisTemplate redisTemplate;
 
-    public AnalyticsService(StringRedisTemplate redisTemplate) {
+    public AnalyticsService(@Qualifier("analyticsRedisTemplate") StringRedisTemplate redisTemplate) {
         this.redisTemplate = redisTemplate;
     }
 

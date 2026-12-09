@@ -22,10 +22,16 @@ class RedisStoppedBeforeRequestTest extends IntegrationTest {
     static final GenericContainer<?> redis = new GenericContainer<>(DockerImageName.parse("redis:8-alpine"))
             .withExposedPorts(6379);
 
+    @Container
+    static final GenericContainer<?> analyticsRedis = new GenericContainer<>(DockerImageName.parse("redis:8-alpine"))
+            .withExposedPorts(6379);
+
     @DynamicPropertySource
     static void redisProperties(DynamicPropertyRegistry properties) {
         properties.add("spring.data.redis.host", redis::getHost);
         properties.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+        properties.add("app.analytics.redis.host", analyticsRedis::getHost);
+        properties.add("app.analytics.redis.port", () -> analyticsRedis.getMappedPort(6379));
     }
 
     @Autowired
@@ -42,6 +48,9 @@ class RedisStoppedBeforeRequestTest extends IntegrationTest {
         content.clear();
         if (redis.isRunning()) {
             redis.stop();
+        }
+        if (analyticsRedis.isRunning()) {
+            analyticsRedis.stop();
         }
     }
 
